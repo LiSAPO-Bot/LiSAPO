@@ -183,7 +183,7 @@
 
     init();
   </script>
-　<!-- ▼ temi用 画面内タッチキーボード（ここから） ▼ -->
+<!-- ▼ temi用 画面内タッチキーボード（漢字変換対応版） ▼ -->
 <style>
   #temi-osk {
     display: none;
@@ -192,12 +192,61 @@
     right: 0;
     bottom: 0;
     background: #1e293b;
-    padding: 12px;
+    padding: 8px 12px 14px;
     z-index: 99999;
-    box-shadow: 0 -4px 16px rgba(0,0,0,0.4);
+    box-shadow: 0 -4px 16px rgba(0,0,0,0.5);
     user-select: none;
   }
   #temi-osk.show { display: block; }
+  
+  /* 入力文字の確認バー */
+  #osk-preview-bar {
+    background: #ffffff;
+    color: #0f172a;
+    font-size: 22px;
+    font-weight: bold;
+    padding: 8px 14px;
+    border-radius: 8px;
+    margin-bottom: 6px;
+    min-height: 28px;
+    display: flex;
+    align-items: center;
+    border: 2px solid #3b82f6;
+    word-break: break-all;
+  }
+  #osk-preview-placeholder {
+    color: #94a3b8;
+    font-weight: normal;
+    font-size: 16px;
+  }
+  .osk-unconfirmed {
+    background: #dbeafe;
+    border-bottom: 2px solid #2563eb;
+    padding: 0 2px;
+  }
+
+  /* 漢字変換候補バー */
+  #osk-candidates {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    min-height: 40px;
+    margin-bottom: 8px;
+    padding-bottom: 2px;
+  }
+  .osk-cand-btn {
+    background: #0f172a;
+    color: #f8fafc;
+    border: 1px solid #475569;
+    border-radius: 6px;
+    padding: 6px 14px;
+    font-size: 18px;
+    white-space: nowrap;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .osk-cand-btn:active { background: #3b82f6; }
+
   .osk-row {
     display: flex;
     justify-content: center;
@@ -207,7 +256,7 @@
   .osk-key {
     flex: 1;
     max-width: 72px;
-    height: 52px;
+    height: 46px;
     font-size: 20px;
     font-weight: bold;
     border: none;
@@ -218,12 +267,13 @@
   }
   .osk-key:active { background: #3b82f6; }
   .osk-key.func {
-    max-width: 110px;
+    max-width: 115px;
     font-size: 16px;
     background: #475569;
   }
+  .osk-key.conv { background: #2563eb; }
   .osk-key.close { background: #ef4444; }
-  .osk-key.enter { background: #10b981; }
+  .osk-key.enter { background: #10b981; max-width: 120px; font-size: 18px; }
 </style>
 
 <div id="temi-osk"></div>
@@ -232,7 +282,8 @@
 (function() {
   const osk = document.getElementById('temi-osk');
   let activeInput = null;
-  let mode = 'hira'; // 'hira' or 'alpha'
+  let mode = 'hira';
+  let composingText = ''; // 未確定のひらがな
 
   const layouts = {
     hira: [
@@ -250,8 +301,106 @@
     ]
   };
 
+  function updatePreview() {
+    const bar = document.getElementById('osk-preview-bar');
+    if (!bar || !activeInput) return;
+    const confirmed = activeInput.value || '';
+    if (!confirmed && !composingText) {
+      bar.innerHTML = '<span id="osk-preview-placeholder">ここに文字が入力されます...</span>';
+    } else {
+      bar.innerHTML = '';
+      bar.appendChild(document.createTextNode(confirmed));
+      if (composingText) {
+        const span = document.createElement('span');
+        span.className = 'osk-unconfirmed';
+        span.textContent = composingText;
+        bar.appendChild(span);
+      }
+    }
+  }
+
+  // Google CGI APIで漢字変換候補を取得（JSONP方式でCORS回避）
+  function fetchCandidates(yomi) {
+    const candBar = document.getElementById('osk-candidates');
+    if (!candBar) return;
+    if (!yomi) {
+      candBar.innerHTML = '';
+      return;
+    }
+
+    const cbName = 'osk_cb_' + Date.now();
+    window[cbName] = function(data) {
+      delete window[cbName];
+      const script = document.getElementById(cbName);
+      if (script) script.remove();
+
+      candBar.innerHTML = '';
+      // そのままひらがな確定ボタン
+      addCandBtn(yomi, yomi);
+
+      if (Array.isArray(data) && data.length > 0) {
+        // 最初の文節の候補リストを表示
+        const firstSegmentCands = data[0][1] || [];
+        // 複数文節まとめて変換した結果も先頭に追加
+        const fullConverted = data.map(seg => seg[1][0]).join('');
+        if (fullConverted !== yomi && !firstSegmentCands.includes(fullConverted)) {
+          addCandBtn(fullConverted, yomi);
+        }
+        firstSegmentCands.forEach(word => {
+          if (word !== yomi) addCandBtn(word, yomi);
+        });
+      }
+    };
+
+    const s = document.createElement('script');
+    s.id = cbName;
+    s.src = `https://www.google.com/transliterate?langpair=ja-Hira|ja&text=${encodeURIComponent(yomi)}&jsonp=${cbName}`;
+    document.body.appendChild(s);
+  }
+
+  function addCandBtn(text, originalYomi) {
+    const candBar = document.getElementById('osk-candidates');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'osk-cand-btn';
+    btn.textContent = text;
+    btn.onclick = () => {
+      commitText(text);
+    };
+    candBar.appendChild(btn);
+  }
+
+  // 文字を確定して入力欄へ反映
+  function commitText(text) {
+    if (!activeInput) return;
+    const start = activeInput.selectionStart ?? activeInput.value.length;
+    const end = activeInput.selectionEnd ?? activeInput.value.length;
+    activeInput.value = activeInput.value.slice(0, start) + text + activeInput.value.slice(end);
+    activeInput.selectionStart = activeInput.selectionEnd = start + text.length;
+    activeInput.dispatchEvent(new Event('input', { bubbles: true }));
+    composingText = '';
+    const candBar = document.getElementById('osk-candidates');
+    if (candBar) candBar.innerHTML = '';
+    updatePreview();
+  }
+
   function render() {
     osk.innerHTML = '';
+
+    // 1. 入力確認用プレビューバー
+    const preview = document.createElement('div');
+    preview.id = 'osk-preview-bar';
+    osk.appendChild(preview);
+
+    // 2. 変換候補バー
+    const candBar = document.createElement('div');
+    candBar.id = 'osk-candidates';
+    osk.appendChild(candBar);
+
+    updatePreview();
+    if (composingText) fetchCandidates(composingText);
+
+    // 3. 文字キー
     layouts[mode].forEach(row => {
       const div = document.createElement('div');
       div.className = 'osk-row';
@@ -260,26 +409,36 @@
         btn.type = 'button';
         btn.className = 'osk-key';
         btn.textContent = ch;
-        btn.onclick = () => insertText(ch);
+        btn.onclick = () => handleKey(ch);
         div.appendChild(btn);
       });
       osk.appendChild(div);
     });
 
-    // 最下段の操作キー
+    // 4. 最下段操作キー
     const ctrl = document.createElement('div');
     ctrl.className = 'osk-row';
 
     const toggleBtn = makeFuncBtn(mode === 'hira' ? '英数へ' : 'かなへ', '', () => {
+      if (composingText) commitText(composingText);
       mode = mode === 'hira' ? 'alpha' : 'hira';
       render();
     });
     const dakutenBtn = makeFuncBtn('゛/゜/小', '', () => convertLastChar());
-    const spaceBtn = makeFuncBtn('空白', '', () => insertText(' '));
+    const commitBtn = makeFuncBtn('確定', 'conv', () => {
+      if (composingText) commitText(composingText);
+    });
     const bsBtn = makeFuncBtn('1文字削除', '', () => backspace());
-    const closeBtn = makeFuncBtn('閉じる', 'close', () => osk.classList.remove('show'));
+    const closeBtn = makeFuncBtn('閉じる', 'close', () => {
+      if (composingText) commitText(composingText);
+      osk.classList.remove('show');
+    });
+    const sendBtn = makeFuncBtn('送信', 'enter', () => {
+      if (composingText) commitText(composingText);
+      submitInput();
+    });
 
-    ctrl.append(toggleBtn, dakutenBtn, spaceBtn, bsBtn, closeBtn);
+    ctrl.append(toggleBtn, dakutenBtn, commitBtn, bsBtn, closeBtn, sendBtn);
     osk.appendChild(ctrl);
   }
 
@@ -292,28 +451,37 @@
     return btn;
   }
 
-  function insertText(ch) {
+  function handleKey(ch) {
     if (!activeInput) return;
-    const start = activeInput.selectionStart ?? activeInput.value.length;
-    const end = activeInput.selectionEnd ?? activeInput.value.length;
-    activeInput.value = activeInput.value.slice(0, start) + ch + activeInput.value.slice(end);
-    activeInput.selectionStart = activeInput.selectionEnd = start + ch.length;
-    activeInput.dispatchEvent(new Event('input', { bubbles: true }));
+    // ひらがなモードで句読点・記号以外は未確定文字として変換候補を出す
+    if (mode === 'hira' && !['、','。','？',' '].includes(ch)) {
+      composingText += ch;
+      updatePreview();
+      fetchCandidates(composingText);
+    } else {
+      if (composingText) commitText(composingText);
+      commitText(ch);
+    }
   }
 
   function backspace() {
     if (!activeInput) return;
+    if (composingText.length > 0) {
+      composingText = composingText.slice(0, -1);
+      updatePreview();
+      fetchCandidates(composingText);
+      return;
+    }
     const start = activeInput.selectionStart ?? activeInput.value.length;
     if (start > 0) {
       activeInput.value = activeInput.value.slice(0, start - 1) + activeInput.value.slice(start);
       activeInput.selectionStart = activeInput.selectionEnd = start - 1;
       activeInput.dispatchEvent(new Event('input', { bubbles: true }));
+      updatePreview();
     }
   }
 
-  // 濁点・半濁点・小文字の循環変換
   function convertLastChar() {
-    if (!activeInput) return;
     const cycles = [
       ['か','が'],['き','ぎ'],['く','ぐ'],['け','げ'],['こ','ご'],
       ['さ','ざ'],['し','じ'],['す','ず'],['せ','ぜ'],['そ','ぞ'],
@@ -322,6 +490,20 @@
       ['あ','ぁ'],['い','ぃ'],['う','ぅ'],['え','ぇ'],['お','ぉ'],
       ['や','ゃ'],['ゆ','ゅ'],['よ','ょ']
     ];
+    if (composingText.length > 0) {
+      const last = composingText.slice(-1);
+      for (const group of cycles) {
+        const idx = group.indexOf(last);
+        if (idx !== -1) {
+          composingText = composingText.slice(0, -1) + group[(idx + 1) % group.length];
+          updatePreview();
+          fetchCandidates(composingText);
+          break;
+        }
+      }
+      return;
+    }
+    if (!activeInput) return;
     const pos = activeInput.selectionStart ?? activeInput.value.length;
     if (pos === 0) return;
     const last = activeInput.value[pos - 1];
@@ -332,18 +514,40 @@
         activeInput.value = activeInput.value.slice(0, pos - 1) + next + activeInput.value.slice(pos);
         activeInput.selectionStart = activeInput.selectionEnd = pos;
         activeInput.dispatchEvent(new Event('input', { bubbles: true }));
+        updatePreview();
         break;
       }
     }
   }
 
-  // ページ内の入力欄をタッチしたらキーボード表示
+  function submitInput() {
+    if (!activeInput) return;
+    osk.classList.remove('show');
+
+    const form = activeInput.closest('form');
+    if (form) {
+      const submitBtn = form.querySelector('button[type="submit"], input[type="submit"], button');
+      if (submitBtn) { submitBtn.click(); return; }
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      return;
+    }
+
+    const parent = activeInput.parentElement;
+    if (parent) {
+      const btn = parent.querySelector('button');
+      if (btn) { btn.click(); return; }
+    }
+
+    activeInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+    activeInput.dispatchEvent(new KeyboardEvent('keypress', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+  }
+
   document.addEventListener('focusin', (e) => {
     const tag = e.target.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA') {
       activeInput = e.target;
-      // OS標準キーボードの干渉を防ぐ
       activeInput.setAttribute('inputmode', 'none');
+      composingText = '';
       render();
       osk.classList.add('show');
     }
