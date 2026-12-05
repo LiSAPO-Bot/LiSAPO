@@ -183,5 +183,173 @@
 
     init();
   </script>
+　<!-- ▼ temi用 画面内タッチキーボード（ここから） ▼ -->
+<style>
+  #temi-osk {
+    display: none;
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: #1e293b;
+    padding: 12px;
+    z-index: 99999;
+    box-shadow: 0 -4px 16px rgba(0,0,0,0.4);
+    user-select: none;
+  }
+  #temi-osk.show { display: block; }
+  .osk-row {
+    display: flex;
+    justify-content: center;
+    gap: 6px;
+    margin-bottom: 6px;
+  }
+  .osk-key {
+    flex: 1;
+    max-width: 72px;
+    height: 52px;
+    font-size: 20px;
+    font-weight: bold;
+    border: none;
+    border-radius: 8px;
+    background: #334155;
+    color: #fff;
+    cursor: pointer;
+  }
+  .osk-key:active { background: #3b82f6; }
+  .osk-key.func {
+    max-width: 110px;
+    font-size: 16px;
+    background: #475569;
+  }
+  .osk-key.close { background: #ef4444; }
+  .osk-key.enter { background: #10b981; }
+</style>
+
+<div id="temi-osk"></div>
+
+<script>
+(function() {
+  const osk = document.getElementById('temi-osk');
+  let activeInput = null;
+  let mode = 'hira'; // 'hira' or 'alpha'
+
+  const layouts = {
+    hira: [
+      ['あ','か','さ','た','な','は','ま','や','ら','わ'],
+      ['い','き','し','ち','に','ひ','み','ゆ','り','を'],
+      ['う','く','す','つ','ぬ','ふ','む','よ','る','ん'],
+      ['え','け','せ','て','ね','へ','め','ー','れ','？'],
+      ['お','こ','そ','と','の','ほ','も','、','ろ','。']
+    ],
+    alpha: [
+      ['1','2','3','4','5','6','7','8','9','0'],
+      ['Q','W','E','R','T','Y','U','I','O','P'],
+      ['A','S','D','F','G','H','J','K','L','-'],
+      ['Z','X','C','V','B','N','M','?','!','/']
+    ]
+  };
+
+  function render() {
+    osk.innerHTML = '';
+    layouts[mode].forEach(row => {
+      const div = document.createElement('div');
+      div.className = 'osk-row';
+      row.forEach(ch => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'osk-key';
+        btn.textContent = ch;
+        btn.onclick = () => insertText(ch);
+        div.appendChild(btn);
+      });
+      osk.appendChild(div);
+    });
+
+    // 最下段の操作キー
+    const ctrl = document.createElement('div');
+    ctrl.className = 'osk-row';
+
+    const toggleBtn = makeFuncBtn(mode === 'hira' ? '英数へ' : 'かなへ', '', () => {
+      mode = mode === 'hira' ? 'alpha' : 'hira';
+      render();
+    });
+    const dakutenBtn = makeFuncBtn('゛/゜/小', '', () => convertLastChar());
+    const spaceBtn = makeFuncBtn('空白', '', () => insertText(' '));
+    const bsBtn = makeFuncBtn('1文字削除', '', () => backspace());
+    const closeBtn = makeFuncBtn('閉じる', 'close', () => osk.classList.remove('show'));
+
+    ctrl.append(toggleBtn, dakutenBtn, spaceBtn, bsBtn, closeBtn);
+    osk.appendChild(ctrl);
+  }
+
+  function makeFuncBtn(label, cls, fn) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'osk-key func ' + cls;
+    btn.textContent = label;
+    btn.onclick = fn;
+    return btn;
+  }
+
+  function insertText(ch) {
+    if (!activeInput) return;
+    const start = activeInput.selectionStart ?? activeInput.value.length;
+    const end = activeInput.selectionEnd ?? activeInput.value.length;
+    activeInput.value = activeInput.value.slice(0, start) + ch + activeInput.value.slice(end);
+    activeInput.selectionStart = activeInput.selectionEnd = start + ch.length;
+    activeInput.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  function backspace() {
+    if (!activeInput) return;
+    const start = activeInput.selectionStart ?? activeInput.value.length;
+    if (start > 0) {
+      activeInput.value = activeInput.value.slice(0, start - 1) + activeInput.value.slice(start);
+      activeInput.selectionStart = activeInput.selectionEnd = start - 1;
+      activeInput.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  }
+
+  // 濁点・半濁点・小文字の循環変換
+  function convertLastChar() {
+    if (!activeInput) return;
+    const cycles = [
+      ['か','が'],['き','ぎ'],['く','ぐ'],['け','げ'],['こ','ご'],
+      ['さ','ざ'],['し','じ'],['す','ず'],['せ','ぜ'],['そ','ぞ'],
+      ['た','だ'],['ち','ぢ'],['つ','っ','づ'],['て','で'],['と','ど'],
+      ['は','ば','ぱ'],['ひ','び','ぴ'],['ふ','ぶ','ぷ'],['へ','べ','ぺ'],['ほ','ぼ','ぽ'],
+      ['あ','ぁ'],['い','ぃ'],['う','ぅ'],['え','ぇ'],['お','ぉ'],
+      ['や','ゃ'],['ゆ','ゅ'],['よ','ょ']
+    ];
+    const pos = activeInput.selectionStart ?? activeInput.value.length;
+    if (pos === 0) return;
+    const last = activeInput.value[pos - 1];
+    for (const group of cycles) {
+      const idx = group.indexOf(last);
+      if (idx !== -1) {
+        const next = group[(idx + 1) % group.length];
+        activeInput.value = activeInput.value.slice(0, pos - 1) + next + activeInput.value.slice(pos);
+        activeInput.selectionStart = activeInput.selectionEnd = pos;
+        activeInput.dispatchEvent(new Event('input', { bubbles: true }));
+        break;
+      }
+    }
+  }
+
+  // ページ内の入力欄をタッチしたらキーボード表示
+  document.addEventListener('focusin', (e) => {
+    const tag = e.target.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA') {
+      activeInput = e.target;
+      // OS標準キーボードの干渉を防ぐ
+      activeInput.setAttribute('inputmode', 'none');
+      render();
+      osk.classList.add('show');
+    }
+  });
+})();
+</script>
+<!-- ▲ temi用 画面内タッチキーボード（ここまで） ▲ -->
 </body>
 </html>
